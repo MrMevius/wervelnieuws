@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RichTextEditor } from "../../design-system/RichTextEditor";
 import { ParticipationPage } from "../features/participation/ParticipationPage";
+import { BoardMcpKeys } from "../features/settings/BoardMcpKeys";
 import { toPreviewHtml } from "../../lib/richText";
 import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -6259,6 +6260,8 @@ function SettingsPage({
             </p>
           )}
         </form>
+
+        <BoardMcpKeys key={user.id} userId={user.id} />
 
         <h2>Wachtwoord wijzigen</h2>
         <form

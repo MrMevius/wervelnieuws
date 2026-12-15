@@ -77,6 +77,20 @@ class User(Base, TimestampMixin):
         return self.totp_secret is None
 
 
+class BoardMcpKey(Base):
+    __tablename__ = "board_mcp_keys"
+    __table_args__ = (Index("ix_board_mcp_keys_user_id", "user_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    account_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RememberSession(Base):
     __tablename__ = "remember_sessions"
     __table_args__ = (

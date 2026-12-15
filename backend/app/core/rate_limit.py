@@ -36,11 +36,18 @@ def _actor_key(request: Request) -> str:
 
 
 def rate_limit(request: Request, db: Session = Depends(get_db)) -> None:
+    _record_request(db, request.url.path, _actor_key(request), get_settings().rate_limit_max_requests)
+
+
+def limit_mcp_key_creation(db: Session, user_id: str) -> None:
+    _record_request(db, "/api/auth/me/mcp-keys", f"mcp-key-creation:{user_id}", 5)
+
+
+def _record_request(db: Session, route_path: str, actor_key: str, max_requests: int) -> None:
     settings = get_settings()
     now = datetime.now(UTC)
     window_start = now - timedelta(seconds=settings.rate_limit_window_seconds)
-    actor_key = _actor_key(request)
-    rate_key = f"{request.url.path}:{actor_key}"
+    rate_key = f"{route_path}:{actor_key}"
 
     db.execute(
         delete(RateLimitEvent).where(
@@ -54,7 +61,7 @@ def rate_limit(request: Request, db: Session = Depends(get_db)) -> None:
         RateLimitEvent.created_at >= window_start,
     )
     current_count = int(db.scalar(count_stmt) or 0)
-    if current_count >= settings.rate_limit_max_requests:
+    if current_count >= max_requests:
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -65,7 +72,7 @@ def rate_limit(request: Request, db: Session = Depends(get_db)) -> None:
         RateLimitEvent(
             rate_key=rate_key,
             actor_key=actor_key,
-            route_path=request.url.path,
+            route_path=route_path,
             created_at=now,
         )
     )

@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 import pytest
@@ -7,7 +8,8 @@ from app.api import board_mcp
 from app.core.db import get_db
 from app.core.settings import get_settings
 from app.main import app
-from app.models.entities import Project, User
+from app.models.entities import BoardMcpKey, Project, User
+from app.services.two_factor_service import totp_code
 
 
 TOKEN = "windwilly-mcp-test-token"
@@ -46,7 +48,7 @@ def mcp_user(monkeypatch, client):
 
 
 def test_mcp_requires_its_own_credential_and_exposes_only_board_tools(client, mcp_user):
-    assert _rpc(client, "tools/list").status_code == 404
+    assert _rpc(client, "tools/list").status_code == 401
     mcp_user("admin")
     assert _rpc(client, "tools/list", headers={}).status_code == 401
     assert _rpc(client, "tools/list", headers={**HEADERS, "Origin": "https://untrusted.test"}).status_code == 403
@@ -102,4 +104,91 @@ def test_mcp_searches_and_posts_messages_using_board_permissions(client, mcp_use
     with board_mcp.SessionLocal() as db:
         db.get(User, editor_id).is_active = False
         db.commit()
-    assert _call(client, "list_boards")["isError"]
+    assert _rpc(client, "tools/list").status_code == 401
+
+
+KEYS = "/api/auth/me/mcp-keys"
+
+
+def _enroll(client, username, step):
+    credentials = {"username": username, "password": f"{username}12345"}
+    setup_response = client.post("/api/auth/login", json=credentials)
+    assert setup_response.status_code == 202
+    setup = setup_response.json()["setup"]
+    response = client.post("/api/auth/login", json={
+        **credentials,
+        "setup_token": setup["setup_token"],
+        "code": totp_code(setup["secret"], step),
+    })
+    assert response.status_code == 200
+    return setup["secret"]
+
+
+def test_personal_mcp_keys_are_private_expiring_and_revocable(two_factor_client, monkeypatch):
+    client = two_factor_client
+    session = contextmanager(app.dependency_overrides[get_db])
+    monkeypatch.setattr(board_mcp, "SessionLocal", session)
+    monkeypatch.setattr("app.services.two_factor_service.time.time", lambda: now)
+    now = 1_800_000_000
+    assert client.post(KEYS, json={"name": "Claude", "code": "000000"}).status_code == 401
+    secret = _enroll(client, "editor", now // 30)
+    old_code = totp_code(secret, now // 30)
+    assert client.post(KEYS, json={"name": "Claude", "code": old_code}).status_code == 400
+
+    now += 60
+    code = totp_code(secret, now // 30)
+    payload = {"name": " Claude ", "code": code}
+    assert client.post(KEYS, json=payload, headers={"Origin": "https://untrusted.test"}).status_code == 403
+    response = client.post(KEYS, json=payload)
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    key = response.json()
+    token = key.pop("token")
+    assert key["name"] == "Claude"
+    assert datetime.fromisoformat(key["expires_at"]) - datetime.fromisoformat(key["created_at"]) == timedelta(days=90)
+    assert client.get(KEYS).json() == [key]
+    assert client.post(KEYS, json=payload).status_code == 400
+    headers = {**HEADERS, "Authorization": f"Bearer {token}"}
+    with session() as db:
+        assert db.get(BoardMcpKey, key["id"]).token_hash == sha256(token.encode()).hexdigest()
+
+    assert _rpc(client, "tools/call", {"name": "list_boards"}, headers=headers).json()["result"]["structuredContent"] == {"boards": []}
+    result = _rpc(client, "tools/call", {"name": "create_board", "arguments": {"name": "Privé"}}, headers=headers)
+    assert result.json()["result"]["isError"]
+    assert client.get(KEYS, headers=headers).status_code == 401
+
+    now += 60
+    second = client.post(KEYS, json={"name": "Codex", "code": totp_code(secret, now // 30)}).json()
+    second_headers = {**HEADERS, "Authorization": f"Bearer {second['token']}"}
+    with session() as db:
+        db.get(BoardMcpKey, second["id"]).expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    assert _rpc(client, "tools/list", headers=second_headers).status_code == 401
+    assert client.get(KEYS).json() == [key]
+
+    client.post("/api/auth/logout")
+    _enroll(client, "admin", now // 30)
+    assert client.get(KEYS).json() == []
+    assert client.post(f"{KEYS}/{key['id']}/revoke").status_code == 404
+    assert _rpc(client, "tools/list", headers=headers).status_code == 200
+    client.post("/api/auth/logout")
+    now += 60
+    assert client.post("/api/auth/login", json={
+        "username": "editor", "password": "editor12345", "code": totp_code(secret, now // 30),
+    }).status_code == 200
+    assert client.post(f"{KEYS}/{key['id']}/revoke").status_code == 200
+    assert client.get(KEYS).json() == []
+    assert _rpc(client, "tools/list", headers=headers).status_code == 401
+
+    now += 60
+    payload = {"name": "Nieuwe sleutel", "code": totp_code(secret, now // 30)}
+    response = client.post(KEYS, json=payload)
+    assert response.status_code == 201
+    third_headers = {**HEADERS, "Authorization": f"Bearer {response.json()['token']}"}
+    assert _rpc(client, "tools/list", headers=third_headers).status_code == 200
+    assert client.post(KEYS, json=payload).status_code == 429
+    assert client.patch("/api/auth/me/password", json={
+        "current_password": "editor12345", "new_password": "another-editor-password",
+    }).status_code == 200
+    assert client.get(KEYS).json() == []
+    assert _rpc(client, "tools/list", headers=third_headers).status_code == 401

@@ -66,6 +66,13 @@ verified database/storage backup; the migration refuses a downgrade once managed
 The workflow and failure/recovery behavior are documented in
 [Meeting-card recordings](board-recordings.md).
 
+### Personal board MCP keys (December 2026)
+
+Migration `20261215_0039` adds the `board_mcp_keys` table. It preserves
+existing users and any server-configured MCP key. Back up the database and
+storage and follow the controlled migration and runtime rollout in
+[Docker Compose operations](docker-compose-operations.md).
+
 ### Production checklist
 
 Before a production release:
