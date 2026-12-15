@@ -20,6 +20,7 @@ from app.schemas.admin import (
     AdminUserResponse,
     CreateAdminThemeRequest,
     CreateAdminUserRequest,
+    ResetAdminUserTwoFactorRequest,
     UpdateAdminUiSettingsRequest,
     UpdateAdminThemeRequest,
     UpdateAdminUserActiveRequest,
@@ -38,6 +39,7 @@ from app.schemas.genai import (
 )
 from app.services.avatar_service import avatar_file_response
 from app.services.genai_config_service import GenAIConfigService
+from app.services.two_factor_service import TWO_FACTOR_RESET_EVENT, TwoFactorService
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -372,6 +374,17 @@ def list_schedule_templates(
     return [AdminScheduleTemplateResponse.model_validate(item) for item in templates]
 
 
+def _activity_target_username(event: AuditEvent) -> str | None:
+    if event.event_type != TWO_FACTOR_RESET_EVENT:
+        return None
+    try:
+        details = json.loads(event.details_json)
+    except json.JSONDecodeError:
+        return None
+    username = details.get("target_username") if isinstance(details, dict) else None
+    return username if isinstance(username, str) else None
+
+
 @router.get("/activity", response_model=list[AdminActivityResponse])
 def list_admin_activity(
     current: User = Depends(require_admin),
@@ -394,6 +407,7 @@ def list_admin_activity(
             topic_subject=subject,
             actor_user_id=event.actor_user_id,
             actor_username=username or "Systeem",
+            target_username=_activity_target_username(event),
             created_at=event.created_at.isoformat(),
         )
         for event, username, subject in rows
@@ -473,6 +487,19 @@ def update_project(
     return ProjectResponse.model_validate(updated)
 
 
+def _admin_user_response(user: User) -> AdminUserResponse:
+    return AdminUserResponse(
+        id=user.id,
+        username=user.username,
+        full_name=user.full_name,
+        email=user.email,
+        is_admin=user.is_admin,
+        is_active=user.is_active,
+        has_avatar=bool(user.avatar_path),
+        mfa_enabled=user.totp_secret is not None,
+    )
+
+
 @router.post("/users", response_model=AdminUserResponse)
 def create_user(
     payload: CreateAdminUserRequest,
@@ -492,15 +519,7 @@ def create_user(
         username=payload.username,
         password_hash=hash_password(payload.password),
     )
-    return AdminUserResponse(
-        id=created.id,
-        username=created.username,
-        full_name=created.full_name,
-        email=created.email,
-        is_admin=created.is_admin,
-        is_active=created.is_active,
-        has_avatar=bool(created.avatar_path),
-    )
+    return _admin_user_response(created)
 
 
 @router.get("/users", response_model=list[AdminUserResponse])
@@ -510,18 +529,7 @@ def list_users(
 ) -> list[AdminUserResponse]:
     del current
     users = UserRepository(db).list_users()
-    return [
-        AdminUserResponse(
-            id=user.id,
-            username=user.username,
-            full_name=user.full_name,
-            email=user.email,
-            is_admin=user.is_admin,
-            is_active=user.is_active,
-            has_avatar=bool(user.avatar_path),
-        )
-        for user in users
-    ]
+    return [_admin_user_response(user) for user in users]
 
 
 @router.get("/users/{user_id}/avatar")
@@ -565,15 +573,7 @@ async def upload_admin_user_avatar(
 
     user.avatar_path = str(avatar_path)
     updated = UserRepository(db).save_user(user)
-    return AdminUserResponse(
-        id=updated.id,
-        username=updated.username,
-        full_name=updated.full_name,
-        email=updated.email,
-        is_admin=updated.is_admin,
-        is_active=updated.is_active,
-        has_avatar=True,
-    )
+    return _admin_user_response(updated)
 
 
 @router.patch("/users/{user_id}", response_model=AdminUserResponse)
@@ -623,15 +623,7 @@ def update_user_admin_status(
     if payload.is_admin is not None:
         user.is_admin = payload.is_admin
     updated = user_repo.save_user(user)
-    return AdminUserResponse(
-        id=updated.id,
-        username=updated.username,
-        full_name=updated.full_name,
-        email=updated.email,
-        is_admin=updated.is_admin,
-        is_active=updated.is_active,
-        has_avatar=bool(updated.avatar_path),
-    )
+    return _admin_user_response(updated)
 
 
 @router.patch("/users/{user_id}/active", response_model=AdminUserResponse)
@@ -661,15 +653,7 @@ def update_user_active_status(
         )
 
     updated = user_repo.update_active_status(user, is_active=payload.is_active)
-    return AdminUserResponse(
-        id=updated.id,
-        username=updated.username,
-        full_name=updated.full_name,
-        email=updated.email,
-        is_admin=updated.is_admin,
-        is_active=updated.is_active,
-        has_avatar=bool(updated.avatar_path),
-    )
+    return _admin_user_response(updated)
 
 
 @router.patch("/users/{user_id}/password")
@@ -689,6 +673,23 @@ def update_user_password(
 
     UserRepository(db).update_password(user, hash_password(payload.new_password))
     return {"status": "ok"}
+
+
+@router.post("/users/{user_id}/2fa/reset", response_model=AdminUserResponse)
+def reset_user_two_factor(
+    user_id: str,
+    payload: ResetAdminUserTwoFactorRequest,
+    current: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserResponse:
+    if current.id == user_id:
+        raise HTTPException(status_code=400, detail="Admin users cannot reset their own two-factor authentication")
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not TwoFactorService(db, user).reset(actor_user_id=current.id):
+        raise HTTPException(status_code=409, detail="No active two-factor enrollment to reset")
+    return _admin_user_response(user)
 
 
 @router.delete("/users/{user_id}")

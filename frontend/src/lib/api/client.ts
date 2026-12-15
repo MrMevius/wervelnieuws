@@ -190,6 +190,7 @@ export type AdminUser = {
   is_admin: boolean;
   is_active: boolean;
   has_avatar?: boolean;
+  mfa_enabled?: boolean;
   avatar_url?: string | null;
 };
 
@@ -342,6 +343,7 @@ export type AdminActivity = {
   topic_subject: string | null;
   actor_user_id: string | null;
   actor_username: string;
+  target_username?: string | null;
   created_at: string;
 };
 
@@ -505,10 +507,17 @@ export async function requestBlob(path: string, init?: RequestInit): Promise<Blo
   return res.blob();
 }
 
-export async function login(username: string, password: string, rememberMe = false) {
-  await request<{ access_token: string }>("/auth/login", {
+export type LoginChallenge = {
+  mfa_required: true;
+  setup: { secret: string; setup_token: string } | null;
+};
+
+export type LoginVerification = { code: string; setup_token?: string };
+
+export function login(username: string, password: string, rememberMe = false, verification?: LoginVerification) {
+  return request<LoginChallenge | { access_token: string; recovery_codes?: string[] }>("/auth/login", {
     method: "POST",
-    body: JSON.stringify({ username, password, remember_me: rememberMe })
+    body: JSON.stringify({ username, password, remember_me: rememberMe, ...verification })
   });
 }
 
@@ -599,6 +608,13 @@ export function changeAdminUserPassword(userId: string, new_password: string) {
   return request<{ status: string }>(`/admin/users/${userId}/password`, {
     method: "PATCH",
     body: JSON.stringify({ new_password })
+  });
+}
+
+export function resetAdminUserTwoFactor(userId: string, identityVerified: true) {
+  return request<AdminUser>(`/admin/users/${encodeURIComponent(userId)}/2fa/reset`, {
+    method: "POST",
+    body: JSON.stringify({ identity_verified: identityVerified })
   });
 }
 

@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -11,6 +12,7 @@ class AdminUserResponse(BaseModel):
     is_admin: bool
     is_active: bool
     has_avatar: bool = False
+    mfa_enabled: bool
 
 
 class UpdateAdminUserRequest(BaseModel):
@@ -43,6 +45,10 @@ class UpdateAdminUserRequest(BaseModel):
 
 class UpdateAdminUserPasswordRequest(BaseModel):
     new_password: str = Field(min_length=4, max_length=128)
+
+
+class ResetAdminUserTwoFactorRequest(BaseModel):
+    identity_verified: Literal[True]
 
 
 class UpdateAdminUserActiveRequest(BaseModel):
@@ -102,6 +108,7 @@ class AdminActivityResponse(BaseModel):
     topic_subject: str | None
     actor_user_id: str | None
     actor_username: str
+    target_username: str | None = None
     created_at: str
 
 

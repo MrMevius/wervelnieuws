@@ -43,7 +43,8 @@ const mockApi = vi.hoisted(() => ({
       full_name: "Editor",
       email: "editor@example.com",
       is_admin: false,
-      is_active: true
+      is_active: true,
+      mfa_enabled: true
     }
   ]),
   listBoardProjects: vi.fn().mockResolvedValue([
@@ -166,6 +167,10 @@ const mockApi = vi.hoisted(() => ({
   }),
   deleteAdminUser: vi.fn().mockResolvedValue({ status: "ok" }),
   changeAdminUserPassword: vi.fn().mockResolvedValue({ status: "ok" }),
+  resetAdminUserTwoFactor: vi.fn().mockResolvedValue({
+    id: "u2", username: "editor", full_name: "Editor", email: "editor@example.com",
+    is_admin: false, is_active: true, mfa_enabled: false
+  }),
   listAdminProjects: vi.fn().mockResolvedValue([
     {
       id: "p1",
@@ -978,6 +983,58 @@ describe("App", () => {
     await loginIntoApp();
 
     expect(mockApi.login).toHaveBeenCalledWith("admin", "admin12345", true);
+  });
+
+  it("requires enrollment before opening WindWilly and shows the recovery codes once", async () => {
+    mockApi.login
+      .mockResolvedValueOnce({
+        mfa_required: true,
+        setup: { secret: "TESTSETUPKEY", setup_token: "setup-token" }
+      })
+      .mockResolvedValueOnce({ access_token: "access", recovery_codes: ["1234-ABCD-5678-EFAB"] });
+    renderApp();
+
+    fillLoginForm();
+    fireEvent.click(screen.getByRole("button", { name: "Inloggen" }));
+    expect(await screen.findByLabelText("Instelsleutel")).toHaveValue("TESTSETUPKEY");
+    expect(screen.queryByRole("link", { name: "WindWilly" })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Code uit je authenticator-app"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Code bevestigen" }));
+    expect(await screen.findByText("1234-ABCD-5678-EFAB")).toBeInTheDocument();
+    expect(mockApi.login).toHaveBeenLastCalledWith("admin", "admin12345", false, {
+      code: "123456", setup_token: "setup-token"
+    });
+
+    mockApi.getCurrentUser.mockResolvedValueOnce({
+      id: "u1", username: "admin", full_name: null, email: null,
+      is_admin: true, theme_preference: "system", has_avatar: false
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ik heb mijn codes bewaard" }));
+    expect(await screen.findByRole("heading", { name: "Wij draaien mee" })).toBeInTheDocument();
+    expect(screen.queryByText("1234-ABCD-5678-EFAB")).not.toBeInTheDocument();
+  });
+
+  it("allows a recovery code after the password check", async () => {
+    mockApi.login
+      .mockResolvedValueOnce({ mfa_required: true, setup: null })
+      .mockResolvedValueOnce({ access_token: "access" });
+    renderApp();
+
+    fillLoginForm();
+    fireEvent.click(screen.getByRole("button", { name: "Inloggen" }));
+    const code = await screen.findByLabelText("Verificatiecode of herstelcode");
+    fireEvent.change(code, { target: { value: "1234-ABCD-5678-EFAB" } });
+    mockApi.getCurrentUser.mockResolvedValueOnce({
+      id: "u1", username: "admin", full_name: null, email: null,
+      is_admin: true, theme_preference: "system", has_avatar: false
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Code bevestigen" }));
+
+    expect(await screen.findByRole("heading", { name: "Wij draaien mee" })).toBeInTheDocument();
+    expect(mockApi.login).toHaveBeenLastCalledWith("admin", "admin12345", false, {
+      code: "1234-ABCD-5678-EFAB", setup_token: undefined
+    });
   });
 
   it("shows login error when credentials are invalid", async () => {
@@ -2376,6 +2433,27 @@ describe("App", () => {
       expect(screen.getByText("Wachtwoord bijgewerkt.")).toBeInTheDocument();
     });
 
+    confirmSpy.mockRestore();
+  });
+
+  it("only resets another user's 2FA after the admin confirms the identity check", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mockApi.resetAdminUserTwoFactor.mockClear();
+    renderApp();
+    await loginIntoApp();
+    fireEvent.click(screen.getByRole("button", { name: "admin" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Admin" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Bewerk gebruiker editor" }));
+
+    const reset = screen.getByRole("button", { name: "Reset 2FA voor editor" });
+    fireEvent.click(reset);
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("de identiteit van editor hebt gecontroleerd"));
+    expect(mockApi.resetAdminUserTwoFactor).not.toHaveBeenCalled();
+
+    fireEvent.click(reset);
+    expect(await screen.findByText(/2FA gereset/)).toBeInTheDocument();
+    expect(mockApi.resetAdminUserTwoFactor).toHaveBeenCalledExactlyOnceWith("u2", true);
+    expect(screen.queryByRole("button", { name: "Reset 2FA voor editor" })).not.toBeInTheDocument();
     confirmSpy.mockRestore();
   });
 

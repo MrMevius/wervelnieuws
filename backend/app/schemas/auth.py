@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -9,11 +10,27 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     password: str = Field(min_length=4, max_length=128)
     remember_me: bool = False
+    code: str | None = Field(default=None, max_length=64)
+    setup_token: str | None = Field(default=None, max_length=1024)
+
+
+class TwoFactorSetup(BaseModel):
+    secret: str
+    setup_token: str
+
+
+class TwoFactorRequiredResponse(BaseModel):
+    mfa_required: Literal[True] = True
+    setup: TwoFactorSetup | None = None
 
 
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class EnrollmentTokenResponse(TokenResponse):
+    recovery_codes: list[str]
 
 
 class CurrentUserResponse(BaseModel):

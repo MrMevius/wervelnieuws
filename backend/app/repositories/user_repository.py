@@ -62,15 +62,22 @@ class UserRepository:
         self.db.refresh(user)
         return user
 
-    def update_password(self, user: User, password_hash: str) -> None:
-        user.password_hash = password_hash
+    def update_password(
+        self, user: User, password_hash: str, *, require_current_hash: bool = False
+    ) -> bool:
+        statement = update(User).where(User.id == user.id).values(password_hash=password_hash)
+        if require_current_hash:
+            statement = statement.where(User.password_hash == user.password_hash, User.is_active.is_(True))
+        if self.db.execute(statement).rowcount != 1:
+            self.db.rollback()
+            return False
         self.db.execute(
             update(RememberSession)
             .where(RememberSession.user_id == user.id, RememberSession.revoked_at.is_(None))
             .values(revoked_at=datetime.now(UTC))
         )
-        self.db.add(user)
         self.db.commit()
+        return True
 
     def update_active_status(self, user: User, *, is_active: bool) -> User:
         user.is_active = is_active

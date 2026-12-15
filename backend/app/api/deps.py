@@ -40,6 +40,7 @@ def _user_from_token(token: str, db: Session) -> User:
     if (
         not user
         or not user.is_active
+        or user.needs_two_factor_enrollment
         or not isinstance(fingerprint, str)
         or not hmac.compare_digest(fingerprint, password_fingerprint(user.password_hash))
     ):
@@ -81,7 +82,13 @@ def get_current_user(
             and _as_utc(session.created_at) + timedelta(days=settings.remember_cookie_max_age_days) > now
         ):
             user = db.get(User, session.user_id)
-            if user and user.is_active:
+            if (
+                user
+                and user.is_active
+                and not user.needs_two_factor_enrollment
+                and session.password_fingerprint
+                and hmac.compare_digest(session.password_fingerprint, password_fingerprint(user.password_hash))
+            ):
                 last_used_at = _as_utc(session.last_used_at)
                 # Avoid a SQLite write on every authenticated GET/image request.
                 if now - last_used_at >= timedelta(minutes=5):

@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 
 from alembic import command
 from alembic.config import Config
@@ -8,6 +9,7 @@ from app.api.deps import get_db
 from app.core.settings import get_settings
 from app.core.security import hash_password
 from app.main import app
+from app.services.two_factor_service import totp_code
 from scripts.release_schema_preflight import EXPECTED_HEAD as RELEASE_HEAD
 
 
@@ -83,13 +85,14 @@ def test_project_routes_read_visibility_fields_after_upgrade_to_head(tmp_path, m
     monkeypatch.setenv("STORAGE_ROOT", str(tmp_path / "storage"))
     get_settings.cache_clear()
     config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-    command.upgrade(config, RELEASE_HEAD)
+    command.upgrade(config, "20261118_0037")
     engine = create_engine(f"sqlite:///{database_path}", connect_args={"check_same_thread": False})
     with engine.begin() as connection:
         connection.execute(
             text("INSERT INTO users (id, username, password_hash, is_admin, is_active, theme_preference, created_at, updated_at) VALUES ('admin', 'admin', :password_hash, 1, 1, 'system', '2026-08-10', '2026-08-10')"),
             {"password_hash": hash_password("admin12345")},
         )
+    command.upgrade(config, RELEASE_HEAD)
 
     from sqlalchemy.orm import Session, sessionmaker
     from fastapi.testclient import TestClient
@@ -106,7 +109,15 @@ def test_project_routes_read_visibility_fields_after_upgrade_to_head(tmp_path, m
     app.dependency_overrides[get_db] = override_get_db
     try:
         with TestClient(app, base_url="https://testserver") as client:
-            login = client.post("/api/auth/login", json={"username": "admin", "password": "admin12345"})
+            credentials = {"username": "admin", "password": "admin12345"}
+            challenge = client.post("/api/auth/login", json=credentials)
+            assert challenge.status_code == 202
+            setup = challenge.json()["setup"]
+            login = client.post("/api/auth/login", json={
+                **credentials,
+                "setup_token": setup["setup_token"],
+                "code": totp_code(setup["secret"], int(time.time()) // 30),
+            })
             assert login.status_code == 200
             headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
             created = client.post("/api/admin/projects", headers=headers, json={"name": "Gemigreerd project"})

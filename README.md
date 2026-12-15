@@ -27,6 +27,14 @@ The main workflow is:
 
 Supported source formats include PDF, DOCX, XLSX, TXT and Markdown.
 
+## Signing in to WindWilly
+
+Every account must set up an authenticator app the first time it signs in after this upgrade. Enter the setup key manually in the app as a time-based account, then confirm with its six-digit code. Save the eight one-time recovery codes somewhere safe. WindWilly shows them once. A recovery code can be used in place of the authenticator code at sign-in. Password resets preserve the second factor.
+
+If a user loses their authenticator and recovery codes, another administrator can open **Admin → Gebruikers → Bewerken → Reset 2FA** after verifying the user's identity. The reset revokes the user's sessions and recovery codes and is recorded in the Admin log. The user signs in with their existing password, links a new authenticator and receives new recovery codes.
+
+Apply the database migration before starting the updated backend. Existing sessions for accounts without an authenticator will require sign-in and enrollment. Keep the server clock synchronized and preserve the deployment's `SECRET_KEY` securely alongside its backups. WindWilly uses this value to encrypt authenticator keys. Changing it invalidates sessions and makes enrolled authenticator keys unreadable.
+
 ## Technology
 
 | Component | Technology |

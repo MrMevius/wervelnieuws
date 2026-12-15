@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from app.core.security import (
     create_remember_token,
     hash_password,
     hash_remember_token,
+    password_fingerprint,
     verify_password,
 )
 from app.models.entities import RememberSession, User
@@ -27,12 +28,16 @@ from app.repositories.user_repository import UserRepository
 from app.schemas.auth import (
     ChangePasswordRequest,
     CurrentUserResponse,
+    EnrollmentTokenResponse,
     LoginRequest,
     TokenResponse,
+    TwoFactorRequiredResponse,
+    TwoFactorSetup,
     UpdateCurrentUserRequest,
 )
 from app.services.auth_service import AuthService
 from app.services.avatar_service import avatar_file_response
+from app.services.two_factor_service import TwoFactorService, create_setup
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = logging.getLogger(__name__)
@@ -67,22 +72,48 @@ def _delete_remember_cookie(response: Response) -> None:
     )
 
 
-@router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit)])
+@router.post(
+    "/login",
+    response_model=EnrollmentTokenResponse | TokenResponse,
+    responses={202: {"model": TwoFactorRequiredResponse}},
+    dependencies=[Depends(rate_limit)],
+)
 def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
-) -> TokenResponse:
+) -> TokenResponse | Response:
     settings = get_settings()
+    response.headers["Cache-Control"] = "no-store"
     ensure_login_not_locked(db, payload.username)
-    token = AuthService(db).login(payload.username, payload.password)
-    if not token:
+    user = AuthService(db).authenticate_password(payload.username, payload.password)
+    if user is None:
         record_login_failure(db, payload.username)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials"
         )
+    user_id, password_hash = user.id, user.password_hash
+    recovery_codes = None
+    two_factor = TwoFactorService(db, user)
+    if user.needs_two_factor_enrollment:
+        if payload.code is None:
+            secret, setup_token = create_setup(user)
+            return _two_factor_required(TwoFactorSetup(secret=secret, setup_token=setup_token))
+        enrollment = two_factor.enable(payload.setup_token or "", payload.code, payload.password)
+        if enrollment is None:
+            record_login_failure(db, payload.username)
+            raise HTTPException(status_code=401, detail="Invalid verification code or expired setup")
+        password_hash, recovery_codes = enrollment
+    elif user.totp_secret:
+        if payload.code is None:
+            return _two_factor_required()
+        if payload.setup_token is not None or not two_factor.consume_code(payload.code):
+            record_login_failure(db, payload.username)
+            raise HTTPException(status_code=401, detail="Invalid verification code")
+
     clear_login_failures(db, payload.username)
+    token = create_access_token(user_id, password_hash)
     _revoke_current_remember_session(request, db)
     if request.cookies.get(settings.remember_cookie_name):
         _delete_remember_cookie(response)
@@ -90,8 +121,9 @@ def login(
     if payload.remember_me:
         remember_token = create_remember_token()
         session = RememberSession(
-            user_id=AuthService(db).get_user_id(payload.username),
+            user_id=user_id,
             token_hash=hash_remember_token(remember_token),
+            password_fingerprint=password_fingerprint(password_hash),
             user_agent=request.headers.get("user-agent"),
             ip_address=request.client.host if request.client else None,
         )
@@ -118,7 +150,17 @@ def login(
                 samesite="lax",
                 path="/",
             )
+    if recovery_codes is not None:
+        return EnrollmentTokenResponse(access_token=token, recovery_codes=recovery_codes)
     return TokenResponse(access_token=token)
+
+
+def _two_factor_required(setup: TwoFactorSetup | None = None) -> JSONResponse:
+    return JSONResponse(
+        status_code=202,
+        content=TwoFactorRequiredResponse(setup=setup).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/logout")
@@ -239,8 +281,9 @@ def change_my_password(
             detail="Current password is incorrect",
         )
 
-    user_repo = UserRepository(db)
-    user_repo.update_password(current, hash_password(payload.new_password))
+    password_hash = hash_password(payload.new_password)
+    if not UserRepository(db).update_password(current, password_hash, require_current_hash=True):
+        raise HTTPException(status_code=409, detail="Account credentials changed")
     _delete_remember_cookie(response)
-    _set_access_cookie(response, create_access_token(current.id, current.password_hash))
+    _set_access_cookie(response, create_access_token(current.id, password_hash))
     return {"status": "ok"}

@@ -29,6 +29,16 @@ def _default_about() -> AboutResponse:
         developed_by="Energiek Daarle",
         changelog=[
             {
+                "version": "0.36.0",
+                "date": "2026-12-15",
+                "title": "Verplichte tweestapsverificatie",
+                "highlights": [
+                    "Iedereen koppelt bij de eerste aanmelding een authenticator-app aan hun WindWilly-account.",
+                    "Bij volgende aanmeldingen gebruik je een code uit die app. Als je geen toegang meer hebt tot de app, kun je een van je eenmalige herstelcodes gebruiken.",
+                    "Een beheerder kan na identiteitscontrole je 2FA resetten. Bij de volgende aanmelding koppel je een nieuwe authenticator-app.",
+                ],
+            },
+            {
                 "version": "0.35.2",
                 "date": "2026-11-18",
                 "title": "Profielfoto's bij updates op vergaderborden",

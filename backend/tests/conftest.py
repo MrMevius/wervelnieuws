@@ -22,6 +22,18 @@ from app.models.entities import User
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
+    # Keep existing API tests focused on their endpoint contracts. The 2FA
+    # suite uses two_factor_client to exercise the production login policy.
+    monkeypatch.setattr(User, "needs_two_factor_enrollment", property(lambda _: False))
+    yield from _configured_test_client(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def two_factor_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
+    yield from _configured_test_client(tmp_path, monkeypatch)
+
+
+def _configured_test_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     db_path = tmp_path / "test.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("STORAGE_ROOT", str(tmp_path / "storage"))
