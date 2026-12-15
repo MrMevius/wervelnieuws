@@ -48,10 +48,11 @@ class BoardService:
             return all_projects
         return [p for p in all_projects if user.id in p.invited_user_ids]
 
-    def touch_activity(self, project: Project) -> None:
+    def touch_activity(self, project: Project, *, commit: bool = True) -> None:
         project.last_activity_at = datetime.now(UTC)
         self.repo.db.add(project)
-        self.repo.db.commit()
+        if commit:
+            self.repo.db.commit()
 
     def ensure_invited_users_exist(self, invited_user_ids: list[str]) -> list[str]:
         normalized: list[str] = []

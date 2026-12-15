@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.entities import (
@@ -58,13 +58,12 @@ class BoardRepository:
     def list_users(self) -> list[User]:
         return list(self.db.scalars(select(User).order_by(User.username.asc())).all())
 
-    def create_project(self, name: str, description: str, invited_user_ids: list[str]) -> Project:
+    def add_project(self, name: str, description: str, invited_user_ids: list[str]) -> Project:
         project = Project(name=name.strip(), description=description.strip())
         project.invited_user_ids = invited_user_ids
         project.last_activity_at = datetime.now(UTC)
         self.db.add(project)
-        self.db.commit()
-        self.db.refresh(project)
+        self.db.flush()
         return project
 
     def get_project(self, project_id: str) -> Project | None:
@@ -131,6 +130,14 @@ class BoardRepository:
     def search_active_card_ids(self, project_id: str, term: str) -> list[str]:
         """Ids of the project's active cards whose title, description, updates,
         recording transcripts or attachment names contain ``term`` (case-insensitive)."""
+        query = self._active_card_search([project_id], term).with_only_columns(BoardCard.id)
+        return list(self.db.scalars(query).all())
+
+    def search_active_cards(self, project_ids: list[str], term: str, limit: int) -> list[BoardCard]:
+        query = self._active_card_search(project_ids, term)
+        return list(self.db.scalars(query.order_by(BoardCard.updated_at.desc(), BoardCard.id).limit(limit)).all())
+
+    def _active_card_search(self, project_ids: list[str], term: str) -> Select[tuple[BoardCard]]:
         escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
 
@@ -140,21 +147,17 @@ class BoardRepository:
         update_match = select(CardUpdate.card_id).where(CardUpdate.deleted_at.is_(None), contains(CardUpdate.message))
         recording_match = select(Recording.card_id).where(contains(Recording.transcription_text))
         attachment_match = select(BoardCardAttachment.card_id).where(contains(BoardCardAttachment.filename))
-        return list(
-            self.db.scalars(
-                select(BoardCard.id).where(
-                    BoardCard.project_id == project_id,
-                    BoardCard.is_archived.is_(False),
-                    BoardCard.deleted_at.is_(None),
-                    or_(
-                        contains(BoardCard.title),
-                        contains(BoardCard.description),
-                        BoardCard.id.in_(update_match),
-                        BoardCard.id.in_(recording_match),
-                        BoardCard.id.in_(attachment_match),
-                    ),
-                )
-            ).all()
+        return select(BoardCard).where(
+            BoardCard.project_id.in_(project_ids),
+            BoardCard.is_archived.is_(False),
+            BoardCard.deleted_at.is_(None),
+            or_(
+                contains(BoardCard.title),
+                contains(BoardCard.description),
+                BoardCard.id.in_(update_match),
+                BoardCard.id.in_(recording_match),
+                BoardCard.id.in_(attachment_match),
+            ),
         )
 
     def count_updates(self, card_id: str) -> int:
@@ -376,12 +379,13 @@ class BoardRepository:
         self.db.refresh(card)
         return card
 
-    def list_updates(self, card_id: str) -> list[CardUpdate]:
+    def list_updates(self, card_id: str, *, limit: int | None = None) -> list[CardUpdate]:
         return list(
             self.db.scalars(
                 select(CardUpdate)
                 .where(CardUpdate.card_id == card_id, CardUpdate.deleted_at.is_(None))
                 .order_by(CardUpdate.created_at.desc())
+                .limit(limit)
             ).all()
         )
 
@@ -394,6 +398,7 @@ class BoardRepository:
         created_at: datetime | None = None,
         external_author_name: str | None = None,
         recording_id: str | None = None,
+        commit: bool = True,
     ) -> CardUpdate:
         row = CardUpdate(
             card_id=card_id,
@@ -404,8 +409,11 @@ class BoardRepository:
             created_at=created_at or datetime.now(UTC),
         )
         self.db.add(row)
-        self.db.commit()
-        self.db.refresh(row)
+        if commit:
+            self.db.commit()
+            self.db.refresh(row)
+        else:
+            self.db.flush()
         return row
 
     def get_update(self, update_id: str) -> CardUpdate | None:

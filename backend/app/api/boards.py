@@ -448,7 +448,7 @@ def create_project(payload: BoardProjectCreateRequest, current: User = Depends(r
     repo = BoardRepository(db)
     service = BoardService(repo)
     invited = service.ensure_active_non_admin_users_exist(payload.invited_user_ids)
-    project = repo.create_project(payload.name, payload.description, invited)
+    project = repo.add_project(payload.name, payload.description, invited)
     AuditService(db).log("board.project.created", actor_user_id=current.id, details_json=service.audit_details(project_id=project.id))
     return BoardProjectSummaryResponse(id=project.id, name=project.name, description=project.description, invited_user_ids=project.invited_user_ids, card_count=0, last_activity_at=project.last_activity_at)
 
@@ -867,8 +867,8 @@ def post_update(card_id: str, payload: CardUpdateCreateRequest, current: User = 
             raise HTTPException(status_code=409, detail="Deze opname wordt automatisch als update geplaatst.")
         if repo.is_recording_linked(recording.id):
             raise HTTPException(status_code=409, detail="Deze opname staat al in een andere update.")
-    row = repo.create_update(card.id, current.id, payload.message, recording_id=payload.recording_id)
-    service.touch_activity(service.ensure_project_access(repo.get_project(card.project_id), current))
+    row = repo.create_update(card.id, current.id, payload.message, recording_id=payload.recording_id, commit=False)
+    service.touch_activity(service.ensure_project_access(repo.get_project(card.project_id), current), commit=False)
     AuditService(db).log("board.card.updated", actor_user_id=current.id, details_json=service.audit_details(card_id=card.id, update_id=row.id, recording_id=row.recording_id))
     return _update_response(repo, row)
 

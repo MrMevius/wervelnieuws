@@ -35,6 +35,37 @@ If a user loses their authenticator and recovery codes, another administrator ca
 
 Apply the database migration before starting the updated backend. Existing sessions for accounts without an authenticator will require sign-in and enrollment. Keep the server clock synchronized and preserve the deployment's `SECRET_KEY` securely alongside its backups. WindWilly uses this value to encrypt authenticator keys. Changing it invalidates sessions and makes enrolled authenticator keys unreadable.
 
+## Vergaderborden koppelen via MCP
+
+WindWilly biedt een optioneel MCP-endpoint op `/api/mcp` voor clients die
+Streamable HTTP met een Bearer-sleutel ondersteunen. De koppeling biedt vijf tools.
+
+- `list_boards` toont de toegankelijke vergaderborden en hun ID's.
+- `search_cards` doorzoekt actieve kaarten, berichten, transcripties en bijlagenamen.
+- `read_card` toont een kaart en de nieuwste berichten.
+- `post_board_message` plaatst een tekstbericht op een bestaande kaart.
+- `create_board` maakt als beheerder een leeg vergaderbord aan.
+
+1. Meld het WindWilly-account aan en rond de tweestapsverificatie af. Gebruik de
+   `id` uit `GET /api/auth/me` van dat account als `BOARD_MCP_USER_ID` in de
+   `.env` van de backend. Het account bepaalt de bordtoegang en wie als auteur
+   wordt geregistreerd.
+2. Genereer lokaal een willekeurige sleutel en de bijbehorende SHA-256-hash.
+
+   ```sh
+   python3 -c 'from hashlib import sha256; from secrets import token_urlsafe; t = token_urlsafe(32); print("Sleutel voor de MCP-client:", t); print("BOARD_MCP_TOKEN_SHA256=" + sha256(t.encode()).hexdigest())'
+   ```
+
+3. Zet alleen de regel `BOARD_MCP_TOKEN_SHA256=…` in de `.env` en maak de
+   backendcontainer opnieuw aan met `docker compose up -d --build backend`.
+4. Gebruik in de MCP-client de HTTPS-URL van WindWilly met `/api/mcp` en stel
+   de gegenereerde sleutel in als Bearer-sleutel.
+
+De MCP-sleutel geeft uitsluitend toegang tot bovenstaande tools. Laat één van
+beide instellingen leeg om de koppeling uit te schakelen, of vervang de hash
+om een nieuwe sleutel in gebruik te nemen. Maak de backendcontainer daarna
+opnieuw aan.
+
 ## Technology
 
 | Component | Technology |

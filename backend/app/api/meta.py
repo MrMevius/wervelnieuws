@@ -29,6 +29,15 @@ def _default_about() -> AboutResponse:
         developed_by="Energiek Daarle",
         changelog=[
             {
+                "version": "0.37.0",
+                "date": "2026-12-15",
+                "title": "Vergaderborden verbinden met een AI-assistent",
+                "highlights": [
+                    "Via een MCP-koppeling kan je assistent kaarten zoeken en berichten lezen op borden waar het gekoppelde account toegang toe heeft.",
+                    "Je kunt via de assistent berichten plaatsen en als beheerder nieuwe borden aanmaken. De koppeling kent geen verwijderacties.",
+                ],
+            },
+            {
                 "version": "0.36.0",
                 "date": "2026-12-15",
                 "title": "Verplichte tweestapsverificatie",

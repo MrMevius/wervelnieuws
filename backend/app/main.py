@@ -3,7 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, boards, content, database, health, meta, topics, work_hours, participation
+from app.api import admin, auth, board_mcp, boards, content, database, health, meta, topics, work_hours, participation
 from app.core.logging import configure_logging
 from app.core.http_security import HttpSecurityMiddleware
 from app.core.settings import (
@@ -18,7 +18,8 @@ validate_runtime_security(settings)
 
 allow_origins = parse_allowed_origins(settings.allowed_origins)
 
-app = FastAPI(title=settings.app_name)
+app = FastAPI(title=settings.app_name, lifespan=board_mcp.lifespan)
+app.router.routes.append(board_mcp.route)
 
 
 @app.exception_handler(RequestValidationError)
