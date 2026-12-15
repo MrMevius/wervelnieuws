@@ -100,11 +100,12 @@ class TwoFactorService:
             User.mfa_recovery_hashes == user.mfa_recovery_hashes
         ).values(mfa_recovery_hashes=remaining)
 
-    def consume_code(self, code: str) -> bool:
+    def consume_code(self, code: str, *, commit: bool = True) -> bool:
         statement = self._factor_update(code)
         if statement is None or self.db.execute(statement).rowcount != 1:
             return False
-        self.db.commit()
+        if commit:
+            self.db.commit()
         return True
 
     def enable(self, setup_token: str, code: str, password: str) -> tuple[str, list[str]] | None:

@@ -29,6 +29,15 @@ def _default_about() -> AboutResponse:
         developed_by="Energiek Daarle",
         changelog=[
             {
+                "version": "0.38.0",
+                "date": "2026-12-16",
+                "title": "Persoonlijke MCP-sleutels in je profiel",
+                "highlights": [
+                    "Maak vanuit je gebruikersinstellingen een WindWilly-sleutel voor Claude of Codex aan met een code uit je authenticator-app.",
+                    "Je ziet de sleutel één keer. In je profiel kun je zien wanneer hij verloopt en hem direct intrekken.",
+                ],
+            },
+            {
                 "version": "0.37.0",
                 "date": "2026-12-15",
                 "title": "Vergaderborden verbinden met een AI-assistent",

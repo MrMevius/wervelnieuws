@@ -3,7 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, board_mcp, boards, content, database, health, meta, topics, work_hours, participation
+from app.api import admin, auth, board_mcp, board_mcp_keys, boards, content, database, health, meta, topics, work_hours, participation
 from app.core.logging import configure_logging
 from app.core.http_security import HttpSecurityMiddleware
 from app.core.settings import (
@@ -53,6 +53,7 @@ app.add_middleware(HttpSecurityMiddleware)
 
 app.include_router(health.router)
 app.include_router(auth.router, prefix="/api")
+app.include_router(board_mcp_keys.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(topics.router, prefix="/api")
 app.include_router(content.router, prefix="/api")

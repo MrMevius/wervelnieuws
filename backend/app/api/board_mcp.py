@@ -1,12 +1,11 @@
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from hashlib import sha256
-from hmac import compare_digest
 from logging import getLogger
 from typing import Annotated, Any, TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -26,6 +25,7 @@ from app.models.entities import User
 from app.repositories.board_repository import BoardRepository
 from app.repositories.database_repository import DatabaseRepository
 from app.schemas.boards import BoardProjectCreateRequest, CardUpdateCreateRequest
+from app.services.board_mcp_key_service import BoardMcpKeyService
 from app.services.board_service import BoardService
 
 PATH = "/api/mcp"
@@ -40,12 +40,22 @@ Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 ResultLimit = Annotated[int, Field(ge=1, le=50)]
 
 
-def _as_board_user(operation: Callable[[User, Session], Result]) -> Result:
+def _is_authenticated(token_hash: str) -> bool:
+    with SessionLocal() as db:
+        return BoardMcpKeyService(db).authenticate(token_hash) is not None
+
+
+async def _run_tool(ctx: Context, operation: Callable[[User, Session], Result]) -> Result:
+    request = ctx.request_context.request
+    return await run_in_threadpool(_as_board_user, request.state.board_mcp_token_hash, operation)
+
+
+def _as_board_user(token_hash: str, operation: Callable[[User, Session], Result]) -> Result:
     with SessionLocal() as db:
         try:
-            user = db.get(User, get_settings().board_mcp_user_id)
-            if not user or not user.is_active or user.needs_two_factor_enrollment:
-                raise ToolError("Het gekoppelde WindWilly-account is niet beschikbaar.")
+            user = BoardMcpKeyService(db).authenticate(token_hash)
+            if not user:
+                raise ToolError("De MCP-sleutel is niet meer geldig.")
             return operation(user, db)
         except HTTPException as exc:
             raise ToolError(str(exc.detail)) from exc
@@ -123,37 +133,29 @@ def _make_server() -> FastMCP:
     )
 
     @server.tool(annotations=READ_ONLY)
-    async def list_boards() -> dict[str, Any]:
+    async def list_boards(ctx: Context) -> dict[str, Any]:
         """Geef een overzicht van de toegankelijke vergaderborden met hun ID's."""
-        return await run_in_threadpool(_as_board_user, _list_boards)
+        return await _run_tool(ctx, _list_boards)
 
     @server.tool(annotations=READ_ONLY)
-    async def search_cards(query: SearchTerm, board_id: str | None = None, limit: ResultLimit = 20) -> dict[str, Any]:
+    async def search_cards(ctx: Context, query: SearchTerm, board_id: str | None = None, limit: ResultLimit = 20) -> dict[str, Any]:
         """Zoek in kaarttitels, beschrijvingen, updates, transcripties en bijlagenamen."""
-        return await run_in_threadpool(
-            _as_board_user, lambda user, db: _search_cards(query, board_id, limit, user, db)
-        )
+        return await _run_tool(ctx, lambda user, db: _search_cards(query, board_id, limit, user, db))
 
     @server.tool(annotations=READ_ONLY)
-    async def read_card(card_id: str, update_limit: ResultLimit = 10) -> dict[str, Any]:
+    async def read_card(ctx: Context, card_id: str, update_limit: ResultLimit = 10) -> dict[str, Any]:
         """Lees een kaart en de nieuwste berichten erop."""
-        return await run_in_threadpool(
-            _as_board_user, lambda user, db: _read_card(card_id, update_limit, user, db)
-        )
+        return await _run_tool(ctx, lambda user, db: _read_card(card_id, update_limit, user, db))
 
     @server.tool(annotations=CREATE_ONLY)
-    async def post_board_message(card_id: str, message: Message) -> dict[str, Any]:
+    async def post_board_message(ctx: Context, card_id: str, message: Message) -> dict[str, Any]:
         """Plaats een nieuw tekstbericht op een bestaande kaart."""
-        return await run_in_threadpool(
-            _as_board_user, lambda user, db: _post_message(card_id, message, user, db)
-        )
+        return await _run_tool(ctx, lambda user, db: _post_message(card_id, message, user, db))
 
     @server.tool(annotations=CREATE_ONLY)
-    async def create_board(name: BoardName, description: str = "") -> dict[str, Any]:
+    async def create_board(ctx: Context, name: BoardName, description: str = "") -> dict[str, Any]:
         """Maak als beheerder een leeg vergaderbord aan."""
-        return await run_in_threadpool(
-            _as_board_user, lambda user, db: _create_board(name, description, user, db)
-        )
+        return await _run_tool(ctx, lambda user, db: _create_board(name, description, user, db))
 
     return server
 
@@ -170,23 +172,29 @@ class BoardMcpEndpoint:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope)
         settings = get_settings()
-        token_hash = settings.board_mcp_token_sha256
-        if not token_hash or not settings.board_mcp_user_id:
-            response = JSONResponse({"detail": "Not found"}, status_code=404)
-        elif "origin" in request.headers and (
+        if "origin" in request.headers and (
             request.headers["origin"] == "*"
             or request.headers["origin"] not in parse_allowed_origins(settings.allowed_origins)
         ):
             response = JSONResponse({"detail": "Request origin is not allowed"}, status_code=403)
         else:
             scheme, _, token = request.headers.get("authorization", "").partition(" ")
-            if scheme.lower() == "bearer" and token and compare_digest(sha256(token.encode()).hexdigest(), token_hash):
-                await request.app.state.board_mcp(scope, receive, send)
-                return
             response = JSONResponse(
                 {"detail": "Invalid MCP credential"}, status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
+            if scheme.lower() == "bearer" and token:
+                token_hash = sha256(token.encode()).hexdigest()
+                try:
+                    authenticated = await run_in_threadpool(_is_authenticated, token_hash)
+                except SQLAlchemyError as exc:
+                    logger.error("MCP authentication failed (%s)", type(exc).__name__)
+                    response = JSONResponse({"detail": "MCP is tijdelijk niet beschikbaar."}, status_code=503)
+                else:
+                    if authenticated:
+                        request.state.board_mcp_token_hash = token_hash
+                        await request.app.state.board_mcp(scope, receive, send)
+                        return
         await response(scope, receive, send)
 
 
