@@ -5,6 +5,7 @@ import { formatAmsterdamDateInput, formatAmsterdamDayLabel, formatAmsterdamTime 
 import { auditActionLabel } from "../features/urenverantwoording/WorkHoursAdminTabs";
 
 const EVENT_LABELS: Record<string, string> = {
+  "account.two_factor.reset": "Tweestapsverificatie gereset",
   "board.card.created": "Kaart aangemaakt",
   "board.card.updated": "Kaart bijgewerkt",
   "board.card.moved": "Kaart verplaatst",
@@ -94,7 +95,7 @@ function groupActivity(items: AdminActivity[]): ActivityDay[] {
       days.push(group);
     }
     const previous = group.entries[group.entries.length - 1];
-    if (previous && previous.item.event_type === item.event_type && previous.item.actor_username === item.actor_username && previous.item.topic_id === item.topic_id) {
+    if (previous && previous.item.event_type === item.event_type && previous.item.actor_username === item.actor_username && previous.item.topic_id === item.topic_id && previous.item.target_username === item.target_username) {
       previous.count += 1;
       previous.oldest = item;
     } else {
@@ -117,14 +118,14 @@ export function AdminActivityLog({ items }: { items: AdminActivity[] }) {
       {days.map((day) => <tbody key={day.day}>
         <tr className="admin-log-day"><th colSpan={4} scope="colgroup">{day.label}</th></tr>
         {day.entries.map(({ item, count, oldest }) => {
-          const topic = item.topic_subject?.trim() ?? "";
+          const subject = item.target_username ?? item.topic_subject?.trim();
           const newest = formatAmsterdamTime(item.created_at);
           const first = formatAmsterdamTime(oldest.created_at);
           const itemArea = activityArea(item.event_type);
           return <ResponsiveRow key={item.id}>
             <td className="admin-log-time">{count > 1 && first !== newest ? `${first}–${newest}` : newest}</td>
             <td><span className={`admin-log-area admin-log-area-${itemArea.key}`}>{itemArea.label}</span></td>
-            <td><span className="admin-log-action" title={item.event_type}>{activityLabel(item.event_type)}</span>{count > 1 && <span className="admin-log-count" aria-label={`${count} keer`}>×{count}</span>}{topic && <span className="admin-log-topic muted" title={topic}>{topic}</span>}</td>
+            <td><span className="admin-log-action" title={item.event_type}>{activityLabel(item.event_type)}</span>{count > 1 && <span className="admin-log-count" aria-label={`${count} keer`}>×{count}</span>}{subject && <span className="admin-log-topic muted" title={subject}>{subject}</span>}</td>
             <td>{item.actor_username}</td>
           </ResponsiveRow>;
         })}

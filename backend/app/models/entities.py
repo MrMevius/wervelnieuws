@@ -65,9 +65,16 @@ class User(Base, TimestampMixin):
         Enum(ThemePreference), default=ThemePreference.system, nullable=False
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    totp_secret: Mapped[str | None] = mapped_column(Text)
+    totp_last_step: Mapped[int | None] = mapped_column(Integer)
+    mfa_recovery_hashes: Mapped[str | None] = mapped_column(Text)
     knowledge_documents: Mapped[list["KnowledgeDocument"]] = relationship(
         back_populates="uploaded_by"
     )
+
+    @property
+    def needs_two_factor_enrollment(self) -> bool:
+        return self.totp_secret is None
 
 
 class RememberSession(Base):
@@ -80,6 +87,7 @@ class RememberSession(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    password_fingerprint: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

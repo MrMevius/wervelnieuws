@@ -14,6 +14,7 @@ import {
   ContentChannelVariant,
   ContentVersion,
   CurrentUser,
+  type LoginChallenge,
   DatabaseDocument,
   GenAIConfig,
   GenAIModelOptions,
@@ -66,6 +67,7 @@ import {
   listVersions,
   login,
   logout as logoutRequest,
+  resetAdminUserTwoFactor,
   triggerGeneration,
   regenerateContent,
   getSchedulerOverview,
@@ -102,7 +104,7 @@ import { UrenverantwoordingPage } from "../features/urenverantwoording/Urenveran
 import { WorkHoursAuditAdminTab, WorkHoursHistoryAdminTab } from "../features/urenverantwoording/WorkHoursAdminTabs";
 import { AdminActivityLog } from "./AdminActivityLog";
 import { WindWillyLandingPage } from "./WindWillyLandingPage";
-import { LoginPage, loginErrorMessage } from "./LoginPage";
+import { LoginPage, loginErrorMessage, type LoginInput } from "./LoginPage";
 import {
   resolveVergaderbordenProjectId,
   VERGADERBORDEN_LAST_PROJECT_STORAGE_KEY
@@ -364,6 +366,8 @@ export function App() {
   const authenticatedRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginChallenge, setLoginChallenge] = useState<LoginChallenge | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>("system");
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("light");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -434,17 +438,31 @@ export function App() {
     };
   }, []);
 
+  function finishLogin() {
+    setLoginChallenge(null);
+    setRecoveryCodes(null);
+    setLoginError(null);
+    void queryClient.invalidateQueries({ queryKey: ["current-user"] });
+    authenticatedRef.current = true;
+    writeSessionHint(true);
+    setAuthenticated(true);
+    setSessionExpired(false);
+  }
+
   const loginMutation = useMutation({
-    mutationFn: async (input: { username: string; password: string; rememberMe: boolean }) =>
-      login(input.username, input.password, input.rememberMe),
+    mutationFn: ({ username, password, rememberMe, verification }: LoginInput) =>
+      verification ? login(username, password, rememberMe, verification) : login(username, password, rememberMe),
+    gcTime: 0,
     onMutate: () => setLoginError(null),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["current-user"] });
-      authenticatedRef.current = true;
-      writeSessionHint(true);
-      setAuthenticated(true);
-      setSessionExpired(false);
-      setLoginError(null);
+    onSuccess: (result) => {
+      if (result && "mfa_required" in result) {
+        setLoginChallenge(result);
+      } else if (result?.recovery_codes) {
+        setLoginChallenge(null);
+        setRecoveryCodes(result.recovery_codes);
+      } else {
+        finishLogin();
+      }
     },
     onError: (error) => setLoginError(loginErrorMessage(error))
   });
@@ -635,7 +653,7 @@ export function App() {
     queryClient.clear();
   }
 
-  if (!authenticated) {
+  if (!authenticated || recoveryCodes) {
     if (!sessionChecked) {
       return (
         <main className="login-shell" aria-busy="true">
@@ -648,6 +666,17 @@ export function App() {
         theme={resolvedTheme}
         isPending={loginMutation.isPending}
         error={loginError}
+        challenge={loginChallenge}
+        recoveryCodes={recoveryCodes}
+        onCancelVerification={() => {
+          loginMutation.reset();
+          setLoginChallenge(null);
+          setLoginError(null);
+        }}
+        onContinue={() => {
+          loginMutation.reset();
+          finishLogin();
+        }}
         notice={sessionExpired ? "Je sessie is verlopen. Log opnieuw in om verder te gaan." : null}
         onSubmit={(input) => loginMutation.mutate(input)}
       />
@@ -4794,6 +4823,25 @@ function AdminPage({ currentUser }: { currentUser: CurrentUser | undefined }) {
     }
   });
 
+  const resetTwoFactorMutation = useMutation({
+    mutationFn: (userId: string) => resetAdminUserTwoFactor(userId, true),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<AdminUser[]>(["admin-users"], (users) =>
+        users?.map((user) => (user.id === updated.id ? updated : user))
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin-activity"] });
+      setFeedback("2FA gereset. De gebruiker koppelt bij de volgende aanmelding een nieuwe authenticator.");
+    },
+    onError: (error) => {
+      if (getHttpErrorStatus(error) === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+        setFeedback("De 2FA-status is intussen gewijzigd. De reset is niet uitgevoerd.");
+        return;
+      }
+      setFeedback("2FA resetten is mislukt.");
+    }
+  });
+
   const profileMutation = useMutation({
     mutationFn: async ({ user, fullName, email, avatar }: { user: AdminUser; fullName: string; email: string; avatar: File | null }) => {
       if (avatar) {
@@ -5024,9 +5072,27 @@ function AdminPage({ currentUser }: { currentUser: CurrentUser | undefined }) {
     });
   }
 
+  function resetTwoFactorForUser(user: AdminUser) {
+    setFeedback(null);
+    if (!confirmUserAction(
+      `Bevestig alleen als je de identiteit van ${user.username} hebt gecontroleerd. De huidige sessies en herstelcodes vervallen. Bij de volgende aanmelding moet de gebruiker een nieuwe authenticator koppelen.`
+    )) {
+      return;
+    }
+    resetTwoFactorMutation.mutate(user.id);
+  }
+
   const modalUser = profileEditorUser
     ? (usersQuery.data ?? []).find((user) => user.id === profileEditorUser.id) ?? profileEditorUser
     : null;
+  const feedbackNotice = feedback && (
+    <p
+      role="status"
+      className={/mislukt|laatste|niet|bestaat|geblokkeerd|minimaal/.test(feedback) ? "error" : "success"}
+    >
+      {feedback}
+    </p>
+  );
   const profileAvatarPreviewUrl = useMemo(
     () => (profileAvatarFile && typeof URL.createObjectURL === "function" ? URL.createObjectURL(profileAvatarFile) : null),
     [profileAvatarFile]
@@ -5071,23 +5137,7 @@ function AdminPage({ currentUser }: { currentUser: CurrentUser | undefined }) {
       <div hidden={activeAdminTab !== "boardRights"}>
         <BoardRightsAdminTab />
       </div>
-      {feedback && (
-        <p
-          role="status"
-          className={
-            feedback.includes("mislukt") ||
-            feedback.includes("laatste") ||
-            feedback.includes("niet") ||
-            feedback.includes("bestaat") ||
-            feedback.includes("geblokkeerd") ||
-            feedback.includes("minimaal")
-              ? "error"
-              : "success"
-          }
-        >
-          {feedback}
-        </p>
-      )}
+      {!modalUser && feedbackNotice}
 
       <div hidden={activeAdminTab !== "users"}>
       <AdminQueryStatus resource="Gebruikers" isLoading={usersQuery.isLoading} isError={usersQuery.isError} onRetry={() => void usersQuery.refetch()} />
@@ -5238,6 +5288,7 @@ function AdminPage({ currentUser }: { currentUser: CurrentUser | undefined }) {
               <p className="muted">Bewerk profiel of account. Onopgeslagen wijzigingen blijven beschermd.</p>
             </header>
             {profileError && <p className="error" role="alert">{profileError}</p>}
+            {feedbackNotice}
             <section className="admin-user-modal-section" aria-labelledby="admin-user-profile-fields-title">
               <div className="admin-user-modal-section-heading">
                 <h4 id="admin-user-profile-fields-title">Profielgegevens</h4>
@@ -5342,6 +5393,18 @@ function AdminPage({ currentUser }: { currentUser: CurrentUser | undefined }) {
                 </button>
               </div>
               <div className="admin-account-actions admin-account-actions-stack admin-account-actions-danger" aria-label="Risicovolle accountacties">
+                {modalUser.mfa_enabled && (
+                  <button
+                    type="button"
+                    className="button-danger"
+                    aria-label={`Reset 2FA voor ${modalUser.username}`}
+                    title={isCurrentUser(modalUser) ? "Een andere beheerder kan je 2FA resetten." : undefined}
+                    onClick={() => resetTwoFactorForUser(modalUser)}
+                    disabled={resetTwoFactorMutation.isPending || isCurrentUser(modalUser)}
+                  >
+                    {resetTwoFactorMutation.isPending ? "2FA resetten…" : "Reset 2FA"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className={modalUser.is_active ? "button-danger" : "button-neutral"}

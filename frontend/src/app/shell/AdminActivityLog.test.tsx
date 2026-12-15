@@ -38,4 +38,14 @@ describe("AdminActivityLog", () => {
     expect(screen.queryByText("Kaart verwijderd")).not.toBeInTheDocument();
     expect(screen.getByText("1 gebeurtenis")).toBeInTheDocument();
   });
+
+  it("shows which account was reset without merging resets for different users", () => {
+    render(<AdminActivityLog items={[
+      { ...event("reset1", "account.two_factor.reset", "2026-11-03T17:35:00"), target_username: "editor" },
+      { ...event("reset2", "account.two_factor.reset", "2026-11-03T17:34:00"), target_username: "redacteur" }
+    ]} />);
+    expect(screen.getByText("editor").closest("tr")).toHaveTextContent("Tweestapsverificatie gereset");
+    expect(screen.getByText("redacteur").closest("tr")).toHaveTextContent("Tweestapsverificatie gereset");
+    expect(screen.getAllByText("Tweestapsverificatie gereset")).toHaveLength(2);
+  });
 });
