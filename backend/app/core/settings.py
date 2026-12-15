@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     allowed_origins: str = "*"
+    board_mcp_user_id: str = ""
+    board_mcp_token_sha256: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
 
     database_url: str = "sqlite:///./data/app.db"
 
